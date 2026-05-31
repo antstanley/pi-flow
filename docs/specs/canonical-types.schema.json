@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pi:pi-flow:specs:canonical-types:1",
+  "title": "Pi Flow canonical shared types",
+  "description": "Repo-wide shared primitive types for the Pi Flow extension. This sidecar defines ONLY cross-cutting primitives (identifiers, time, counts, sizes, constrained strings, and the error envelope). App-specific entity shapes live in the per-app schema at docs/pi-flow/specs/canonical-types.schema.json, which $refs this file for the types below. Prose that describes these types: docs/specs/architecture-principles.md (determinism, bounded resources, error-as-values), docs/pi-flow/specs/01-domain-model.md (entity vocabulary and identifiers), docs/pi-flow/specs/07-journal-and-resume.md (RunId and Timestamp usage), docs/pi-flow/specs/06-budgets-and-limits.md (TokenCount, Bytes), and docs/pi-flow/specs/10-observability.md plus docs/pi-flow/specs/09-control-surface-and-approval.md (ErrorEnvelope).",
+  "$comment": "Draft 2020-12. Shared primitives only. No app-specific entities. Per-app schemas $ref these $defs as urn:pi:pi-flow:specs:canonical-types:1#/$defs/<Name>. Every $def is described in prose on a sibling page per the page map; see the root description for the mapping.",
+  "type": "object",
+  "$defs": {
+    "Id": {
+      "title": "Id",
+      "description": "An opaque, URL-safe identifier string. The base shape for tokens that the host mints or derives. Treated as opaque by the extension: never parsed, ordered, or assigned meaning beyond equality. Described in docs/pi-flow/specs/01-domain-model.md.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._~-]+$"
+    },
+    "RunId": {
+      "title": "RunId",
+      "description": "The opaque, URL-safe token that identifies one WorkflowRun. Minted by the host SessionStore; the resume token IS the RunId, so it is the only identifier a caller needs to resume a run. Reused on resume to reopen the same run directory. Same shape as Id. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/07-journal-and-resume.md.",
+      "$ref": "#/$defs/Id"
+    },
+    "Timestamp": {
+      "title": "Timestamp",
+      "description": "An instant in time as a date-time string. Stamped by the host-side Clock outside the sandbox (scripts cannot read the wall clock). Used for fields such as RunRecord.created_at. Described in docs/pi-flow/specs/07-journal-and-resume.md and docs/pi-flow/specs/08-host-port.md.",
+      "type": "string",
+      "format": "date-time",
+      "minLength": 1
+    },
+    "Millis": {
+      "title": "Millis",
+      "description": "A duration in whole milliseconds, never negative. Used for elapsed-time fields such as duration_ms and for millisecond-scale timeouts. Described in docs/pi-flow/specs/05-agent-runner.md and docs/pi-flow/specs/03-execution-engine.md.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "TokenCount": {
+      "title": "TokenCount",
+      "description": "A count of tokens, never negative. Used for budget totals and output-token accounting fed by the host TokenMeter (for example Budget.total, spent(), and per-attempt token fields). Described in docs/pi-flow/specs/06-budgets-and-limits.md.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "Bytes": {
+      "title": "Bytes",
+      "description": "A size in bytes, never negative. Used for byte-scale limits such as the maximum script source size. Described in docs/pi-flow/specs/06-budgets-and-limits.md and docs/pi-flow/specs/03-execution-engine.md.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "NonEmptyString": {
+      "title": "NonEmptyString",
+      "description": "A string with at least one character. Used for required, non-empty text fields such as WorkflowManifest.name and WorkflowManifest.description. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/02-script-contract.md.",
+      "type": "string",
+      "minLength": 1
+    },
+    "ErrorEnvelope": {
+      "title": "ErrorEnvelope",
+      "description": "The shape of an error carried as a value rather than raised as a panic. A stable machine-readable code plus a human-readable message. Used for gating errors and any failure surfaced through the control surface or telemetry. Described in docs/pi-flow/specs/09-control-surface-and-approval.md and docs/pi-flow/specs/10-observability.md; the error-as-values principle is in docs/specs/architecture-principles.md.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A stable, machine-readable error code identifying the failure category.",
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "description": "A human-readable explanation of the error.",
+          "type": "string"
+        }
+      },
+      "required": ["code", "message"],
+      "additionalProperties": false
+    }
+  }
+}

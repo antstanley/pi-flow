@@ -1,0 +1,765 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pi:pi-flow:pi-flow:specs:canonical-types:1",
+  "title": "Pi Flow per-app entity types",
+  "description": "Per-app entity shapes for the Pi Flow extension. This sidecar defines the domain entities described in docs/pi-flow/specs/01-domain-model.md and refined across the per-app pages. Shared primitive types (RunId, Timestamp, Millis, TokenCount, NonEmptyString, Bytes, ErrorEnvelope) live in the global sidecar at ../../specs/canonical-types.schema.json and are $ref-ed here as urn:pi:pi-flow:specs:canonical-types:1#/$defs/<Name>. Every $def below is described in prose on a sibling page per the page map; the description on each $def names that page.",
+  "$comment": "Draft 2020-12. App-specific entities only; no shared primitives are redefined here. Field names are snake_case and match the prose tables. Cross-cutting types are referenced by URN from the global schema (../../specs/canonical-types.schema.json). Prose owners: 01-domain-model.md (entity vocabulary), 02-script-contract.md (manifest), 05-agent-runner.md (AgentOptions, AgentResult, SubagentRequest/Outcome), 06-budgets-and-limits.md (Budget), 07-journal-and-resume.md (StepKey, JournalEntry, RunRecord), 09-control-surface-and-approval.md (ApprovalRequest/Decision), 10-observability.md (ProgressEvent, TelemetryEvent).",
+  "type": "object",
+  "$defs": {
+    "WorkflowManifest": {
+      "title": "WorkflowManifest",
+      "description": "The declarative header of a workflow script, parsed as a pure constant object literal before the body compiles or runs. Carries the identity and human-facing summary of a workflow plus the optional expected phases. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/02-script-contract.md.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Required, non-empty identity of the workflow. Used as manifest_name on a RunRecord and as the slug source for the persisted script path.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/NonEmptyString"
+        },
+        "description": {
+          "description": "Required, non-empty summary of what the workflow does. Shown in the approval request.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/NonEmptyString"
+        },
+        "title": {
+          "description": "Optional display title for the live progress view.",
+          "type": "string"
+        },
+        "when_to_use": {
+          "description": "Optional guidance shown to a caller deciding whether to run this workflow.",
+          "type": "string"
+        },
+        "phases": {
+          "description": "Optional ordered list of expected progress groups.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/PhaseSpec" }
+        }
+      },
+      "required": ["name", "description"],
+      "additionalProperties": false
+    },
+    "PhaseSpec": {
+      "title": "PhaseSpec",
+      "description": "One declared phase inside a WorkflowManifest: a named progress group. The run opens and selects phases at runtime through the phase primitive, and unphased agent() calls inherit the current phase. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/02-script-contract.md.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "Required phase name shown in progress events.",
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "description": "Optional longer description of the phase.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Optional suggested model for agents launched in this phase.",
+          "type": "string"
+        }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    },
+    "ParsedScript": {
+      "title": "ParsedScript",
+      "description": "The output of parsing a script source: the validated manifest separated from the runnable remainder. Parsing returns a ParsedScript or a manifest error value; it never panics. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/02-script-contract.md.",
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "description": "The validated header.",
+          "$ref": "#/$defs/WorkflowManifest"
+        },
+        "body": {
+          "description": "The runnable remainder of the script (ScriptBody). Opaque at the domain level: the source text and the compiled, reusable AST. Represented here as the source string; the AST is an in-memory artifact and is not serialized.",
+          "type": "string"
+        }
+      },
+      "required": ["manifest", "body"],
+      "additionalProperties": false
+    },
+    "IsolationBackend": {
+      "title": "IsolationBackend",
+      "description": "The working-copy backend used when a subagent runs in an isolated working copy: GitWorktree creates a git worktree, JjWorkspace creates a jj (Jujutsu) workspace, each a sibling directory chosen by the WorkspaceIsolator (auto-detected from the repository type). Described in docs/pi-flow/specs/01-domain-model.md, docs/pi-flow/specs/05-agent-runner.md, docs/pi-flow/specs/08-host-port.md, and docs/pi-flow/specs/13-subagents.md.",
+      "type": "string",
+      "enum": ["GitWorktree", "JjWorkspace"]
+    },
+    "IsolationMode": {
+      "title": "IsolationMode",
+      "description": "The working-copy isolation selected for a subagent. None runs without an isolated working copy. Workspace requests a host-provided isolated working copy via the WorkspaceIsolator port using the named IsolationBackend. Described in docs/pi-flow/specs/01-domain-model.md, docs/pi-flow/specs/05-agent-runner.md, and docs/pi-flow/specs/13-subagents.md.",
+      "oneOf": [
+        {
+          "title": "None",
+          "description": "No isolated working copy; the subagent runs against the caller's working directory.",
+          "const": "None"
+        },
+        {
+          "title": "Workspace",
+          "description": "An isolated working copy created by the WorkspaceIsolator using the given IsolationBackend.",
+          "type": "object",
+          "properties": {
+            "Workspace": {
+              "description": "The backend that provides the isolated working copy.",
+              "$ref": "#/$defs/IsolationBackend"
+            }
+          },
+          "required": ["Workspace"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentOptions": {
+      "title": "AgentOptions",
+      "description": "The options object passed to an agent() call. Every field is optional. Only model, schema, definition, isolation, and the resolved context mode affect the subagent outcome and therefore the StepKey; label, phase, and stall_timeout_ms do not. Described in docs/pi-flow/specs/01-domain-model.md, docs/pi-flow/specs/02-script-contract.md, and docs/pi-flow/specs/05-agent-runner.md.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "Display label; defaults to a trimmed prompt preview. Does not affect the StepKey.",
+          "type": "string"
+        },
+        "phase": {
+          "description": "Phase to record this call under; defaults to the current phase. Does not affect the StepKey.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model for the subagent; defaults to the host main model. Affects the StepKey.",
+          "type": "string"
+        },
+        "schema": {
+          "description": "Output schema; when set, the subagent must return a structured value validated against it, and that value is returned to the script. Affects the StepKey. Any JSON Schema object literal.",
+          "type": "object"
+        },
+        "definition": {
+          "description": "Names a SubagentDefinition (case-insensitive) whose model, tool allowlist, system prompt, context mode, and isolation the call inherits; defaults to the built-in default workflow-subagent. Affects the StepKey.",
+          "type": "string"
+        },
+        "isolation": {
+          "description": "Working-copy isolation for the subagent. Affects the StepKey.",
+          "$ref": "#/$defs/IsolationMode"
+        },
+        "stall_timeout_ms": {
+          "description": "Per-attempt stall timeout in milliseconds; defaults to DEFAULT_STALL_TIMEOUT. Does not affect the StepKey.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/Millis"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentResult": {
+      "title": "AgentResult",
+      "description": "The outcome of one attempt of an agent() call (a call may have several attempts via stall respawn or throttle retry). The script receives value; the rest is recorded for the RunRecord and progress events. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/05-agent-runner.md.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The final text, or the validated structured value when a schema is set. Unit (absent) when the call was skipped.",
+          "$ref": "#/$defs/ScriptValue"
+        },
+        "tokens": {
+          "description": "Tokens attributed to this attempt.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount"
+        },
+        "tool_calls": {
+          "description": "Tool-call count for this attempt.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "stalled": {
+          "description": "Whether the attempt stalled.",
+          "type": "boolean"
+        },
+        "stalled_reason": {
+          "description": "Why it stalled, when known.",
+          "type": "string"
+        },
+        "skipped": {
+          "description": "Whether the call was skipped (yields unit).",
+          "type": "boolean"
+        },
+        "duration_ms": {
+          "description": "Wall time of this attempt in milliseconds.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/Millis"
+        },
+        "stop_reason": {
+          "description": "The subagent stop reason, when present.",
+          "type": "string"
+        },
+        "output_tokens": {
+          "description": "Output tokens for this attempt, when present.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount"
+        },
+        "structured_attempts": {
+          "description": "How many structured-return attempts occurred for this call.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_structured_input": {
+          "description": "The last structured input the subagent submitted, when present.",
+          "$ref": "#/$defs/ScriptValue"
+        }
+      },
+      "required": [
+        "value",
+        "tokens",
+        "tool_calls",
+        "stalled",
+        "skipped",
+        "duration_ms",
+        "structured_attempts"
+      ],
+      "additionalProperties": false
+    },
+    "StepKey": {
+      "title": "StepKey",
+      "description": "A content-addressed key for an agent() call, chained over the prefix of prior calls. A SHA-256 digest prefixed with STEP_KEY_VERSION, computed over (in order) the previous step key, the prompt, and a canonicalized form of the options (only schema, model, isolation, definition, context contribute). Derived, never assigned. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/07-journal-and-resume.md.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "The STEP_KEY_VERSION tag folded into the key, so that a version bump invalidates prior keys.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "digest": {
+          "description": "Lowercase hexadecimal SHA-256 digest over the previous key, prompt, and canonical options.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": ["version", "digest"],
+      "additionalProperties": false
+    },
+    "RunStatus": {
+      "title": "RunStatus",
+      "description": "The lifecycle status of a WorkflowRun. Running is the only non-terminal state; Completed, Failed, and Cancelled are terminal. Described in docs/pi-flow/specs/01-domain-model.md.",
+      "type": "string",
+      "enum": ["Running", "Completed", "Failed", "Cancelled"]
+    },
+    "RunJournalEntryKind": {
+      "title": "RunJournalEntryKind",
+      "description": "The discriminant naming the two JournalEntry variants. Started records that an attempt began; Completed records that an attempt finished with a result. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/07-journal-and-resume.md.",
+      "type": "string",
+      "enum": ["Started", "Completed"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "One line of a RunJournal, stored as a single JSONL object. A Started entry carries the key and agent_id; a Completed entry additionally carries the result. The kind field discriminates the two. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/07-journal-and-resume.md.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Which variant this entry is.",
+          "$ref": "#/$defs/RunJournalEntryKind"
+        },
+        "key": {
+          "description": "The chained StepKey for the attempt this entry records.",
+          "$ref": "#/$defs/StepKey"
+        },
+        "agent_id": {
+          "description": "The agent identity for the attempt this entry records.",
+          "type": "string",
+          "minLength": 1
+        },
+        "result": {
+          "description": "The attempt result. Present only on a Completed entry; absent on a Started entry.",
+          "$ref": "#/$defs/AgentResult"
+        }
+      },
+      "required": ["kind", "key", "agent_id"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": { "kind": { "const": "Completed" } }
+          },
+          "then": {
+            "required": ["result"]
+          }
+        }
+      ]
+    },
+    "Budget": {
+      "title": "Budget",
+      "description": "A read-only handle exposed to scripts that reports the turn's token accounting. total is the turn token target or unit when unset; the budget is turn-scoped and shared across the whole harness, not per-workflow. spent() and remaining() are accessors; this $def captures the serializable snapshot of the handle. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/06-budgets-and-limits.md.",
+      "type": "object",
+      "properties": {
+        "total": {
+          "description": "The turn token target, or null when no total is set (unit at the script surface).",
+          "oneOf": [
+            { "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount" },
+            { "type": "null" }
+          ]
+        },
+        "spent": {
+          "description": "Output tokens spent this turn across the whole harness, as reported by spent().",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount"
+        },
+        "remaining": {
+          "description": "max(0, total - spent), as reported by remaining(), or null when total is unset (unbounded at the script surface).",
+          "oneOf": [
+            { "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": ["spent"],
+      "additionalProperties": false
+    },
+    "RunRecord": {
+      "title": "RunRecord",
+      "description": "A snapshot of a finished run, written when the run ends to record.json under the run directory. The durable summary used to list and inspect past runs. created_at is stamped by the host-side Clock outside the sandbox. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/07-journal-and-resume.md.",
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "description": "The run identity.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/RunId"
+        },
+        "created_at": {
+          "description": "Host-stamped creation time.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/Timestamp"
+        },
+        "status": {
+          "description": "Terminal status of the run.",
+          "$ref": "#/$defs/RunStatus"
+        },
+        "manifest_name": {
+          "description": "The WorkflowManifest.name.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/NonEmptyString"
+        },
+        "title": {
+          "description": "The WorkflowManifest.title, when present.",
+          "type": "string"
+        },
+        "description": {
+          "description": "The WorkflowManifest.description.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/NonEmptyString"
+        },
+        "source": {
+          "description": "The resolved script source.",
+          "type": "string"
+        },
+        "args": {
+          "description": "The caller-supplied input value, passed verbatim.",
+          "$ref": "#/$defs/ScriptValue"
+        },
+        "result": {
+          "description": "The run return value, present only when the status is Completed.",
+          "$ref": "#/$defs/ScriptValue"
+        },
+        "error": {
+          "description": "The error, present only when the status is Failed.",
+          "type": "string"
+        },
+        "agent_count": {
+          "description": "Number of agent calls launched in the run.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tokens": {
+          "description": "Tokens across the run.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount"
+        },
+        "total_tool_calls": {
+          "description": "Tool calls across the run.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "description": "Wall time of the run in milliseconds.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/Millis"
+        },
+        "logs": {
+          "description": "Buffered log lines, capped at LOG_BUFFER_CAP.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "phases": {
+          "description": "Phases observed or declared during the run.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/PhaseSpec" }
+        },
+        "progress_snapshot": {
+          "description": "Final progress state for the view.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "run_id",
+        "created_at",
+        "status",
+        "manifest_name",
+        "description",
+        "source",
+        "args",
+        "agent_count",
+        "total_tokens",
+        "total_tool_calls",
+        "duration_ms",
+        "logs",
+        "phases",
+        "progress_snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "SubagentRequest": {
+      "title": "SubagentRequest",
+      "description": "The spawn contract handed to the Host Port SubagentSpawner for one agent() call. Carries the resolved tool allowlist and context mode computed once at session construction. Described in docs/pi-flow/specs/01-domain-model.md, docs/pi-flow/specs/05-agent-runner.md, and docs/pi-flow/specs/08-host-port.md.",
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "description": "The prompt handed to the subagent.",
+          "type": "string"
+        },
+        "system_directive": {
+          "description": "The fixed directive: output literal results, no human-facing chatter, the final text is the return value, and call the structured-return tool exactly once when a schema is required.",
+          "type": "string"
+        },
+        "resolved_tools": {
+          "description": "The computed tool allowlist offered to the subagent: the definition's tools (or all built-in tools when omitted) unioned with selected extension tools, minus disallowed_tools and minus the orchestration tools (RunWorkflow and the Agent tool).",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "model": {
+          "description": "The resolved model for the subagent.",
+          "type": "string"
+        },
+        "schema_tool": {
+          "description": "The synthesized structured-return tool, present only when a schema is set on the call.",
+          "type": "object"
+        },
+        "context_mode": {
+          "description": "Whether the subagent starts from a fresh session or a forked snapshot of the parent conversation.",
+          "$ref": "#/$defs/ContextMode"
+        },
+        "isolation": {
+          "description": "The working-copy isolation for the subagent.",
+          "$ref": "#/$defs/IsolationMode"
+        },
+        "run_id": {
+          "description": "The owning run.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/RunId"
+        },
+        "agent_index": {
+          "description": "The 1-based index of the call within the run.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "prompt",
+        "system_directive",
+        "resolved_tools",
+        "model",
+        "context_mode",
+        "isolation",
+        "run_id",
+        "agent_index"
+      ],
+      "additionalProperties": false
+    },
+    "SubagentOutcome": {
+      "title": "SubagentOutcome",
+      "description": "The result the SubagentSpawner returns for a SubagentRequest. Carries the subagent's final value and the accounting that becomes an AgentResult. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/08-host-port.md.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The subagent's final value: text, or the structured value when a schema was set.",
+          "$ref": "#/$defs/ScriptValue"
+        },
+        "tokens": {
+          "description": "Tokens consumed by the attempt.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount"
+        },
+        "tool_calls": {
+          "description": "Tool calls made during the attempt.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "stop_reason": {
+          "description": "The stop reason, when present.",
+          "type": "string"
+        },
+        "stalled": {
+          "description": "Whether the attempt stalled.",
+          "type": "boolean"
+        }
+      },
+      "required": ["value", "tokens", "tool_calls", "stalled"],
+      "additionalProperties": false
+    },
+    "SubagentScope": {
+      "title": "SubagentScope",
+      "description": "Where a SubagentDefinition was discovered, which fixes precedence on a name collision: Project over User over Builtin. Builtin definitions ship with the extension; User definitions live under the user's Pi agents directory; Project definitions live under the project's Pi agents directory. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/13-subagents.md.",
+      "type": "string",
+      "enum": ["Builtin", "User", "Project"]
+    },
+    "ContextMode": {
+      "title": "ContextMode",
+      "description": "How a subagent's conversation context is seeded. Fresh starts a new in-memory session with no parent history (the default); Fork branches a snapshot of the parent conversation into the child. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/13-subagents.md.",
+      "type": "string",
+      "enum": ["Fresh", "Fork"]
+    },
+    "SubagentDefinition": {
+      "title": "SubagentDefinition",
+      "description": "A reusable subagent persona authored as a markdown file with a YAML frontmatter header; the markdown body is the system prompt. A file is a valid definition only if its frontmatter carries both name and description. Discovered across Builtin, User, and Project scopes and re-scanned on each invocation (hot reload). Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/13-subagents.md.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Required, non-empty identity of the subagent; resolved by name (case-insensitive) in the SubagentRegistry.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/NonEmptyString"
+        },
+        "description": {
+          "description": "Required, non-empty summary shown to the caller for selection.",
+          "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/NonEmptyString"
+        },
+        "tools": {
+          "description": "Optional allowlist of tool names; omitted means all built-in tools. May also select extension-provided tools.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "disallowed_tools": {
+          "description": "Optional list of tool names removed from the resolved allowlist.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "model": {
+          "description": "Optional model for the subagent.",
+          "type": "string"
+        },
+        "fallback_models": {
+          "description": "Optional ordered list of models to fall back to.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "thinking": {
+          "description": "Optional thinking effort level for the subagent; one of off, minimal, low, medium, high, or xhigh.",
+          "type": "string",
+          "enum": ["off", "minimal", "low", "medium", "high", "xhigh"]
+        },
+        "prompt_mode": {
+          "description": "Whether the markdown body replaces the system prompt or appends to it; defaults to replace.",
+          "type": "string",
+          "enum": ["replace", "append"]
+        },
+        "context": {
+          "description": "How the subagent's conversation context is seeded; defaults to fresh.",
+          "$ref": "#/$defs/ContextMode"
+        },
+        "skills": {
+          "description": "Optional skills the subagent inherits: a toggle, or an explicit list of skill names.",
+          "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string" } }]
+        },
+        "extensions": {
+          "description": "Optional extensions the subagent inherits: a toggle, or an explicit list of extension names.",
+          "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string" } }]
+        },
+        "max_turns": {
+          "description": "Optional per-subagent turn cap; defaults to DEFAULT_MAX_TURNS.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "isolation": {
+          "description": "The working-copy isolation for the subagent; defaults to None.",
+          "$ref": "#/$defs/IsolationMode"
+        },
+        "run_in_background": {
+          "description": "Whether the subagent runs in the background.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Whether the definition is active and eligible for resolution.",
+          "type": "boolean"
+        },
+        "display_name": {
+          "description": "Optional human-facing display name.",
+          "type": "string"
+        },
+        "memory": {
+          "description": "Which memory scope the subagent reads and writes; one of none, user, project, or local.",
+          "type": "string",
+          "enum": ["none", "user", "project", "local"]
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "prompt_mode",
+        "context",
+        "isolation",
+        "run_in_background",
+        "enabled",
+        "memory"
+      ],
+      "additionalProperties": false
+    },
+    "SubagentRegistryEntry": {
+      "title": "SubagentRegistryEntry",
+      "description": "One resolved entry in the SubagentRegistry: a SubagentDefinition together with the scope it was discovered in and the source path it was loaded from. The registry maps name (case-insensitive) to the winning entry, with Project over User over Builtin on a name collision. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/13-subagents.md.",
+      "type": "object",
+      "properties": {
+        "definition": {
+          "description": "The parsed subagent definition.",
+          "$ref": "#/$defs/SubagentDefinition"
+        },
+        "scope": {
+          "description": "The scope the definition was discovered in.",
+          "$ref": "#/$defs/SubagentScope"
+        },
+        "source_path": {
+          "description": "The filesystem path the markdown definition was loaded from.",
+          "type": "string"
+        }
+      },
+      "required": ["definition", "scope", "source_path"],
+      "additionalProperties": false
+    },
+    "ProgressEvent": {
+      "title": "ProgressEvent",
+      "description": "An event that drives the live progress view. One of three variants discriminated by kind: PhaseStarted, AgentStateChanged, or LogLine. Buffered logs are capped at LOG_BUFFER_CAP and previews truncate at PREVIEW_CHARS. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/10-observability.md.",
+      "oneOf": [
+        {
+          "title": "PhaseStarted",
+          "description": "A phase group opened.",
+          "type": "object",
+          "properties": {
+            "kind": { "const": "PhaseStarted" },
+            "index": {
+              "description": "The 0-based ordinal of the phase group.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "title": {
+              "description": "The phase title shown in the view.",
+              "type": "string"
+            },
+            "phase_kind": {
+              "description": "How the phase was opened: declared by the manifest (Planned) or selected at runtime by the phase primitive (AdHoc).",
+              "type": "string",
+              "enum": ["Planned", "AdHoc"]
+            }
+          },
+          "required": ["kind", "index", "title"],
+          "additionalProperties": false
+        },
+        {
+          "title": "AgentStateChanged",
+          "description": "An agent moved between Queued, Running, Done, Cached, and Error.",
+          "type": "object",
+          "properties": {
+            "kind": { "const": "AgentStateChanged" },
+            "index": {
+              "description": "The 1-based agent index within the run.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "label": {
+              "description": "The display label for the agent.",
+              "type": "string"
+            },
+            "phase": {
+              "description": "The phase the call is recorded under.",
+              "type": "string"
+            },
+            "state": {
+              "description": "The new agent state.",
+              "type": "string",
+              "enum": ["Queued", "Running", "Done", "Cached", "Error"]
+            },
+            "tokens": {
+              "description": "Output tokens for the attempt, when known (present on Done).",
+              "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/TokenCount"
+            },
+            "tool_calls": {
+              "description": "Tool-call count for the attempt, when known (present on Done).",
+              "type": "integer",
+              "minimum": 0
+            },
+            "duration_ms": {
+              "description": "Attempt wall time in milliseconds, when known (present on Done, Cached, or Error).",
+              "$ref": "urn:pi:pi-flow:specs:canonical-types:1#/$defs/Millis"
+            },
+            "preview": {
+              "description": "A truncated preview of the agent's returned value, capped at PREVIEW_CHARS.",
+              "type": "string"
+            }
+          },
+          "required": ["kind", "index", "label", "phase", "state"],
+          "additionalProperties": false
+        },
+        {
+          "title": "LogLine",
+          "description": "A log line emitted by the script through the log primitive.",
+          "type": "object",
+          "properties": {
+            "kind": { "const": "LogLine" },
+            "message": {
+              "description": "The log message, truncated for previews at PREVIEW_CHARS.",
+              "type": "string"
+            }
+          },
+          "required": ["kind", "message"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TelemetryEvent": {
+      "title": "TelemetryEvent",
+      "description": "An event delivered to the host Telemetry sink in one of two namespaces: workflow. for the run surface and subagent. for direct delegation. The catalog of names and payloads lives in docs/pi-flow/specs/10-observability.md. Described also in docs/pi-flow/specs/01-domain-model.md.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "An event name in the workflow. or subagent. namespace.",
+          "type": "string",
+          "enum": [
+            "workflow.launched",
+            "workflow.completed",
+            "workflow.phase_completed",
+            "workflow.agent_cap_exceeded",
+            "workflow.budget_cap_exceeded",
+            "workflow.journal_respawn",
+            "workflow.saved",
+            "workflow.keyword_suggested",
+            "workflow.usage_warning_acknowledged",
+            "subagent.spawned",
+            "subagent.completed",
+            "subagent.failed",
+            "subagent.definition_saved",
+            "subagent.recursion_depth_exceeded"
+          ]
+        },
+        "payload": {
+          "description": "A small event-specific payload object.",
+          "type": "object"
+        }
+      },
+      "required": ["name", "payload"],
+      "additionalProperties": false
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "The request presented to the user when a run is not pre-allowed by a rule. Carries the manifest, the parsed phase list, and a usage warning. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/09-control-surface-and-approval.md.",
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "description": "Identity and summary of the workflow.",
+          "$ref": "#/$defs/WorkflowManifest"
+        },
+        "phases": {
+          "description": "The parsed phase list.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/PhaseSpec" }
+        },
+        "usage_warning": {
+          "description": "A usage warning shown to the user.",
+          "type": "string"
+        }
+      },
+      "required": ["manifest", "phases", "usage_warning"],
+      "additionalProperties": false
+    },
+    "ApprovalDecision": {
+      "title": "ApprovalDecision",
+      "description": "The user's choice in response to an ApprovalRequest. RunOnce runs without adding a rule; AlwaysAllow adds an allow rule for the named workflow, then runs; Decline does not run. Described in docs/pi-flow/specs/01-domain-model.md and docs/pi-flow/specs/09-control-surface-and-approval.md.",
+      "type": "string",
+      "enum": ["RunOnce", "AlwaysAllow", "Decline"]
+    },
+    "ScriptValue": {
+      "title": "ScriptValue",
+      "description": "Any value that crosses the script boundary: caller args, an agent() return (text or a schema-validated structured value), or a recorded result. Mirrors the value kinds the sandbox supports (unit, boolean, number, string, array, map). Unit is represented as the absence of the field or null. Described in docs/pi-flow/specs/02-script-contract.md and docs/pi-flow/specs/04-orchestration-primitives.md.",
+      "type": ["null", "boolean", "integer", "number", "string", "array", "object"]
+    }
+  }
+}
